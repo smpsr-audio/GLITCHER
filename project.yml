@@ -1,0 +1,63 @@
+name: GLITCHER
+options:
+  bundleIdPrefix: audio.smpsr
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "2"
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: YES
+    MARKETING_VERSION: "2.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CLANG_CXX_LANGUAGE_STANDARD: "c++17"
+    CLANG_CXX_LIBRARY: libc++
+    SWIFT_OBJC_BRIDGING_HEADER: "$(SRCROOT)/Engine/GlitcherBridging.h"
+targets:
+  GLITCHER:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Shared
+      - Engine
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: audio.smpsr.glitcher
+        INFOPLIST_KEY_CFBundleDisplayName: gLiTcHeR
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    dependencies:
+      - target: GLITCHERAudioUnit
+        embed: true
+  GLITCHERAudioUnit:
+    type: app-extension
+    platform: iOS
+    sources:
+      - AudioUnit
+      - Shared
+      - Engine
+    info:
+      path: AudioUnit/Info.plist
+      properties:
+        CFBundleDisplayName: gLiTcHeR
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.AudioUnit-UI
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).GlitcherAudioUnitViewController
+          NSExtensionAttributes:
+            AudioComponents:
+              - name: "SMPSR Audio: gLiTcHeR"
+                description: Beat cutting and glitch effect
+                manufacturer: Smps
+                type: aufx
+                subtype: Glch
+                version: 1
+                sandboxSafe: true
+                tags: [Effects]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: audio.smpsr.glitcher.au
+        GENERATE_INFOPLIST_FILE: NO

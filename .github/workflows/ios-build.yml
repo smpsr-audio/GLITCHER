@@ -1,0 +1,37 @@
+name: gLiTcHeR iOS build
+on:
+  push:
+    branches: [main, sideload-ipa]
+  pull_request:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Build unsigned iOS device
+        run: |
+          set -o pipefail
+          xcodebuild -project GLITCHER.xcodeproj -scheme GLITCHER -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build-device.log
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/GLITCHER.app Payload/
+          zip -qr gLiTcHeR-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gLiTcHeR-unsigned-ipa
+          path: gLiTcHeR-unsigned.ipa
+      - name: Show build errors
+        if: failure()
+        run: |
+          grep -h "error:" build-device.log | sort -u | head -20 | while read -r line; do echo "::error::$line"; done
+      - name: Upload build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: build-device.log
