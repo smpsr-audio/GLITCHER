@@ -282,7 +282,7 @@ public final class GlitcherAudioUnit: AUAudioUnit {
             guard let self = self,
                   let parameter = self.parameterById[id],
                   let token = self.observerToken else { return }
-            parameter.setValue(value, originatedFrom: token)
+            parameter.setValue(value, originator: token)
         }
     }
 }
