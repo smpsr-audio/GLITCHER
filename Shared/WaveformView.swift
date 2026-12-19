@@ -113,7 +113,7 @@ struct WaveformCanvas: View {
                     let letter = kindLetter(snap.kinds[k])
                     if letter.isEmpty { continue }
                     let x = (CGFloat(bar * n + k) + 0.5) / CGFloat(total) * w
-                    label(ctx, letter, CGPoint(x: x, y: 10), LM.accent, 10)
+                    label(ctx, letter, CGPoint(x: x, y: 10), LM.modeColor(Int(snap.kinds[k]) - 1), 10)
                 }
             }
             // playhead
@@ -158,7 +158,7 @@ struct WaveformCanvas: View {
                     let letter = kindLetter(snap.kinds[k])
                     if letter.isEmpty { continue }
                     let x = (CGFloat(k) + 0.5) / CGFloat(slices) * w
-                    label(ctx, letter, CGPoint(x: x, y: 10), LM.text, 10)
+                    label(ctx, letter, CGPoint(x: x, y: 10), LM.modeColor(Int(snap.kinds[k]) - 1), 10)
                 }
             }
         }

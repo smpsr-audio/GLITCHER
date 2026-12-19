@@ -48,6 +48,7 @@ enum GLParams {
     }()
 
     static let stepIds: [String] = (1...16).map { "step\($0)" }
+    static let stepModeIds: [String] = (1...16).map { "stepMode\($0)" }
 
     static var modeNames: [String] { byId["mode"]?.strings ?? [] }
     static var divisionNames: [String] { byId["division"]?.strings ?? [] }

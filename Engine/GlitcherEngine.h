@@ -45,7 +45,8 @@ enum {
     GP_FREEZE,        /* manual buffer freeze                               */
     GP_SYNC,          /* follow host tempo / transport                      */
     GP_STEP0,         /* 16 pattern steps: GP_STEP0 .. GP_STEP0 + 15        */
-    GP_COUNT = GP_STEP0 + 16
+    GP_STEPMODE0 = GP_STEP0 + 16, /* per-step effect: 0 = follow Mode, 1.. = GE_MODE_* + 1 */
+    GP_COUNT = GP_STEPMODE0 + 16
 };
 
 enum {
@@ -114,6 +115,10 @@ void ge_process_sampler(GEngine *e, float *outL, float *outR, int frames);
 /* Copies the audio; R may be NULL for mono. Main thread. Returns 0 on success. */
 int ge_load_sample(GEngine *e, const float *L, const float *R, int64_t frames, double sampleRate);
 int ge_load_demo(GEngine *e);                    /* built-in 2 bar drum loop at 120 BPM */
+/* Estimates the tempo of the loaded sample (main thread). Returns 0 on success.
+ * If the length is close to a whole number of bars the tempo is snapped to fit and
+ * *bars is that count; otherwise *bars is a best guess. */
+int ge_detect_tempo(GEngine *e, double *bpm, int *bars);
 int64_t ge_sample_frames(GEngine *e);
 double ge_sample_rate(GEngine *e);
 /* Peak envelope (0..1) of the loaded sample resampled to `bins` values. */

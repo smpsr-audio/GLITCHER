@@ -49,6 +49,15 @@ struct PDef {
 
 const char *const kStepIds[kSteps] = {"step1", "step2", "step3", "step4", "step5", "step6", "step7", "step8",
                                        "step9", "step10", "step11", "step12", "step13", "step14", "step15", "step16"};
+const char *const kStepModeIds[kSteps] = {"stepMode1", "stepMode2", "stepMode3", "stepMode4", "stepMode5", "stepMode6",
+                                           "stepMode7", "stepMode8", "stepMode9", "stepMode10", "stepMode11",
+                                           "stepMode12", "stepMode13", "stepMode14", "stepMode15", "stepMode16"};
+const char *const kStepModeNames[kSteps] = {"Step 1 effect", "Step 2 effect", "Step 3 effect", "Step 4 effect",
+                                             "Step 5 effect", "Step 6 effect", "Step 7 effect", "Step 8 effect",
+                                             "Step 9 effect", "Step 10 effect", "Step 11 effect", "Step 12 effect",
+                                             "Step 13 effect", "Step 14 effect", "Step 15 effect", "Step 16 effect"};
+const char *const kStepModeValues[GE_MODE_COUNT + 1] = {"Main", "Beat Cut", "Repeat", "Stutter", "Reverse", "Roll",
+                                                         "Shuffle", "Tape Stop", "Freeze", "Random"};
 const char *const kStepNames[kSteps] = {"Step 1", "Step 2", "Step 3", "Step 4", "Step 5", "Step 6", "Step 7", "Step 8",
                                          "Step 9", "Step 10", "Step 11", "Step 12", "Step 13", "Step 14", "Step 15", "Step 16"};
 
@@ -78,6 +87,8 @@ PDef defOf(int i) {
     }
     int s = i - GP_STEP0;
     if (s >= 0 && s < kSteps) return {kStepIds[s], kStepNames[s], 0, 1, 1, GE_KIND_TOGGLE};
+    s = i - GP_STEPMODE0;
+    if (s >= 0 && s < kSteps) return {kStepModeIds[s], kStepModeNames[s], 0, (float)GE_MODE_COUNT, 0, GE_KIND_INDEXED};
     return {"", "", 0, 1, 0, GE_KIND_CONTINUOUS};
 }
 
@@ -135,6 +146,7 @@ struct Config {
     int mode = 0, slices = 8;
     bool freeze = false, sync = true;
     bool steps[kSteps];
+    int stepMode[kSteps];   // 0 = follow `mode`, 1.. = mode + 1
 };
 
 }  // namespace
@@ -358,7 +370,10 @@ struct GEngine {
         cfg.slices = 1 << d;
         cfg.freeze = P(GP_FREEZE) > 0.5f;
         cfg.sync = P(GP_SYNC) > 0.5f;
-        for (int i = 0; i < kSteps; ++i) cfg.steps[i] = P(GP_STEP0 + i) > 0.5f;
+        for (int i = 0; i < kSteps; ++i) {
+            cfg.steps[i] = P(GP_STEP0 + i) > 0.5f;
+            cfg.stepMode[i] = (int)std::lround(clampf(P(GP_STEPMODE0 + i), 0.f, (float)GE_MODE_COUNT));
+        }
     }
 
     void beginBlock() {
@@ -468,7 +483,9 @@ struct GEngine {
         int kind = K_PASS;
         bool fire = cfg.steps[step] && rnd01() < cfg.probability;
         if (fire) {
-            switch (cfg.mode) {
+            const int stepSel = cfg.stepMode[step];
+            const int useMode = stepSel == 0 ? cfg.mode : stepSel - 1;
+            switch (useMode) {
                 case GE_MODE_BEAT_CUT: kind = K_CUT; break;
                 case GE_MODE_REPEAT: kind = K_REPEAT; break;
                 case GE_MODE_STUTTER: kind = K_STUTTER; break;
@@ -1068,6 +1085,112 @@ struct GEngine {
 };
 
 // ======================================================================
+
+// ---- tempo detection (onset autocorrelation) ----
+// Analyses up to the first 90 s. Returns 0 on success. If the sample length is close to a whole
+// number of bars (1,2,4,8,16,32) at a tempo near the detected one, the tempo is snapped so that
+// the loop fits exactly and `bars` is that bar count.
+static int detectTempoImpl(const float *L, const float *R, int64_t frames, double rate,
+                           double *bpmOut, int *barsOut) {
+    if (!L || !bpmOut || !barsOut || rate < 8000.0 || frames < (int64_t)(rate * 2.0)) return 1;
+    const int64_t n = std::min<int64_t>(frames, (int64_t)(rate * 90.0));
+    const int hop = std::max(1, (int)(rate / 200.0));
+    const int win = hop * 2;
+    const int64_t nh = n / hop - 1;
+    if (nh < 200) return 1;
+    std::vector<float> comp((size_t)nh);
+    for (int64_t h = 0; h < nh; ++h) {
+        double e = 0.0;
+        for (int i = 0; i < win; ++i) {
+            const size_t k = (size_t)(h * hop + i);
+            double v = L[k];
+            if (R) v = 0.5 * (v + R[k]);
+            e += v * v;
+        }
+        const double env = std::sqrt(e / win);
+        comp[(size_t)h] = (float)std::log1p(100.0 * env);
+    }
+    std::vector<float> on((size_t)nh, 0.f);
+    double mean = 0.0;
+    for (int64_t h = 1; h < nh; ++h) {
+        const float d = comp[(size_t)h] - comp[(size_t)h - 1];
+        on[(size_t)h] = d > 0.f ? d : 0.f;
+        mean += on[(size_t)h];
+    }
+    mean /= (double)nh;
+    for (auto &v : on) v -= (float)mean;
+
+    const double fps = rate / hop;
+    const int lmin = std::max(2, (int)std::floor(60.0 * fps / 200.0));
+    const int lmax = std::min((int)(nh / 2) - 2, (int)std::ceil(60.0 * fps / 60.0));
+    if (lmax <= lmin + 2) return 1;
+    const int top = std::min((int)(nh / 2) - 1, 2 * lmax + 2);
+    std::vector<double> acf((size_t)top + 2, 0.0);
+    double zero = 0.0;
+    for (int64_t i = 0; i < nh; ++i) zero += (double)on[(size_t)i] * on[(size_t)i];
+    if (zero < 1e-9) return 2;
+    for (int lag = lmin - 1; lag <= top; ++lag) {
+        double a = 0.0;
+        for (int64_t i = 0; i + lag < nh; ++i) a += (double)on[(size_t)i] * on[(size_t)(i + lag)];
+        acf[(size_t)lag] = a / (double)(nh - lag);
+    }
+    int best = -1;
+    double bestScore = -1e30;
+    for (int lag = lmin; lag <= lmax; ++lag) {
+        const double bpm = 60.0 * fps / lag;
+        const double ox = std::log2(bpm / 120.0) / 0.9;
+        const double prior = std::exp(-0.5 * ox * ox);
+        double s = acf[(size_t)lag];
+        s *= prior;
+        if (s > bestScore) { bestScore = s; best = lag; }
+    }
+    if (best < 0 || acf[(size_t)best] <= 0.0) return 2;
+    double lagF = best;
+    {
+        const double a0 = acf[(size_t)best - 1], a1 = acf[(size_t)best], a2 = acf[(size_t)best + 1];
+        const double den = a0 - 2.0 * a1 + a2;
+        if (den < -1e-12) lagF += 0.5 * (a0 - a2) / den;
+    }
+    double bpm = 60.0 * fps / lagF;
+
+    const double sec = (double)frames / rate;
+    double snapBpm = 0.0;
+    double snapDist = 1e9;
+    int snapBars = 0;
+    static const int kBars[6] = {1, 2, 4, 8, 16, 32};
+    static const double kMult[3] = {1.0, 2.0, 0.5};
+    for (int b = 0; b < 6; ++b) {
+        const double cand = kBars[b] * 240.0 / sec;
+        if (cand < 60.0 || cand > 200.0) continue;
+        bool match = false;
+        for (int m = 0; m < 3; ++m) {
+            if (std::fabs(bpm * kMult[m] - cand) / cand < 0.025) match = true;
+        }
+        if (!match) {
+            // also accept a loop-fitting tempo whose beat period is clearly present in the audio
+            const double lagC = 60.0 * fps / cand;
+            const int l0 = (int)std::floor(lagC);
+            const double fr = lagC - l0;
+            const double a = acf[(size_t)l0] * (1.0 - fr) + acf[(size_t)l0 + 1] * fr;
+            const double ox = std::log2(cand / 120.0) / 0.9;
+            const double sc = a * std::exp(-0.5 * ox * ox);
+            if (sc >= 0.6 * bestScore) match = true;
+        }
+        // several bar counts can fit (x2 / x0.5): take the tempo closest to 120 BPM
+        const double dist = std::fabs(std::log2(cand / 120.0));
+        if (match && dist < snapDist) { snapDist = dist; snapBpm = cand; snapBars = kBars[b]; }
+    }
+    if (snapBars > 0) {
+        *bpmOut = snapBpm;
+        *barsOut = snapBars;
+    } else {
+        bpm = std::floor(bpm * 10.0 + 0.5) / 10.0;
+        *bpmOut = bpm;
+        *barsOut = std::max(1, (int)std::floor(bpm * sec / 240.0 + 0.5));
+    }
+    return 0;
+}
+
 extern "C" {
 
 GEngine *ge_create(double sampleRate) {
@@ -1092,6 +1215,7 @@ int ge_param_info(int index, GParamInfo *out) {
     out->valueStrings = nullptr;
     out->valueStringCount = 0;
     if (index == GP_MODE) { out->valueStrings = kModeNames; out->valueStringCount = GE_MODE_COUNT; }
+    if (index >= GP_STEPMODE0) { out->valueStrings = kStepModeValues; out->valueStringCount = GE_MODE_COUNT + 1; }
     if (index == GP_DIVISION) { out->valueStrings = kDivNames; out->valueStringCount = 7; }
     return 0;
 }
@@ -1144,6 +1268,11 @@ int ge_load_sample(GEngine *e, const float *L, const float *R, int64_t frames, d
     return e ? e->loadSample(L, R, frames, sampleRate) : 1;
 }
 int ge_load_demo(GEngine *e) { return e ? e->loadDemo() : 1; }
+int ge_detect_tempo(GEngine *e, double *bpm, int *bars) {
+    if (!e || e->sample.frames < 2) return 1;
+    return detectTempoImpl(e->sample.l.data(), e->sample.r.empty() ? nullptr : e->sample.r.data(),
+                           e->sample.frames, e->sample.rate, bpm, bars);
+}
 int64_t ge_sample_frames(GEngine *e) { return e ? e->sample.frames : 0; }
 double ge_sample_rate(GEngine *e) { return e ? e->sample.rate : 0.0; }
 int ge_sample_peaks(GEngine *e, int bins, float *out) {

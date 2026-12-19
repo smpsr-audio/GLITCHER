@@ -28,6 +28,7 @@ public final class GlitcherAudioUnit: AUAudioUnit {
     private var parameterById: [String: AUParameter] = [:]
     private var observerToken: AUParameterObserverToken?
     fileprivate weak var viewController: GlitcherAudioUnitViewController?
+    private weak var controlsRef: GLITCHERControls?
 
     public override init(componentDescription: AudioComponentDescription,
                          options: AudioComponentInstantiationOptions = []) throws {
@@ -73,12 +74,21 @@ public final class GlitcherAudioUnit: AUAudioUnit {
         let newTree = AUParameterTree.createTree(withChildren: params)
         tree = newTree
         parameterTree = newTree
+        // Hosts write parameters here (UI, preset recall, automation that arrives as a value change)...
         newTree.implementorValueObserver = { param, value in
             ge_set_param(eng, Int32(param.address), value)
+        }
+        // ...and read them back from the engine, so values set by render-time automation stay consistent.
+        newTree.implementorValueProvider = { param in
+            return ge_get_param(eng, Int32(param.address))
         }
         for p in params {
             ge_set_param(eng, Int32(p.address), p.value)
         }
+        // Opens with the default preset (Lo-Fi Shuffle); a host restoring saved state overrides it.
+        let startIndex = GLITCHERControls.defaultPresetIndex
+        applyFactoryPreset(startIndex)
+        activePreset = presetList[startIndex]
     }
 
     deinit {
@@ -127,8 +137,21 @@ public final class GlitcherAudioUnit: AUAudioUnit {
     public override var internalRenderBlock: AUInternalRenderBlock {
         let eng = engine
         let host = hostInfo
-        return { _, timestamp, frameCount, _, outputData, _, pullInputBlock in
+        return { _, timestamp, frameCount, _, outputData, realtimeEventListHead, pullInputBlock in
             guard let pull = pullInputBlock else { return kAudioUnitErr_NoConnection }
+
+            // Sample-scheduled automation from the host (Logic Pro, GarageBand) arrives as render events.
+            // They are applied at the start of the block; the engine smooths every parameter.
+            var node = realtimeEventListHead
+            while let ev = node {
+                let type = ev.pointee.head.eventType
+                if type == .parameter || type == .parameterRamp {
+                    let pe = ev.pointee.parameter
+                    ge_set_param(eng, Int32(pe.parameterAddress), pe.value)
+                }
+                node = ev.pointee.head.next.map { UnsafePointer($0) }
+            }
+
             var pullFlags = AudioUnitRenderActionFlags()
             let status = pull(&pullFlags, timestamp, frameCount, 0, outputData)
             if status != noErr { return status }
@@ -190,7 +213,7 @@ public final class GlitcherAudioUnit: AUAudioUnit {
             var state = super.fullState ?? [:]
             var values: [String: NSNumber] = [:]
             for p in tree.allParameters {
-                values[p.identifier] = NSNumber(value: p.value)
+                values[p.identifier] = NSNumber(value: ge_get_param(engine, Int32(p.address)))
             }
             state["glitcherParams"] = values
             return state
@@ -224,8 +247,12 @@ public final class GlitcherAudioUnit: AUAudioUnit {
                     fullStateForDocument = try presetState(for: preset)
                     activePreset = preset
                 } catch {
-                    // Leave the current state alone if the user preset cannot be read.
+                    return   // Leave the current state alone if the user preset cannot be read.
                 }
+            }
+            let shownName = preset.name
+            DispatchQueue.main.async { [weak self] in
+                self?.controlsRef?.presetNameFromHost(shownName)
             }
         }
     }
@@ -268,6 +295,13 @@ public final class GlitcherAudioUnit: AUAudioUnit {
         }
         let eng = engine
         controls.snapshotProvider = { glSnapshot(eng) }
+        controls.engineValue = { index in ge_get_param(eng, Int32(index)) }
+        controlsRef = controls
+        controls.presetNameFromHost(activePreset?.name ?? "Init")
+        controls.onFactoryPresetSelected = { [weak self] index in
+            guard let self = self, index >= 0 && index < self.presetList.count else { return }
+            self.activePreset = self.presetList[index]
+        }
 
         let idMap = idByAddress
         let token = tree.token(byAddingParameterObserver: { [weak controls] address, value in
@@ -283,6 +317,15 @@ public final class GlitcherAudioUnit: AUAudioUnit {
                   let parameter = self.parameterById[id],
                   let token = self.observerToken else { return }
             parameter.setValue(value, originator: token)
+        }
+
+        // Touch / release, so Logic's Touch and Latch automation modes can record UI moves.
+        controls.onGesture = { [weak self] id, event in
+            guard let self = self,
+                  let parameter = self.parameterById[id],
+                  let token = self.observerToken else { return }
+            let kind: AUParameterAutomationEventType = (event == .begin) ? .touch : .release
+            parameter.setValue(parameter.value, originator: token, atHostTime: 0, eventType: kind)
         }
     }
 }

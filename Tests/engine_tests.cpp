@@ -576,6 +576,93 @@ static void test_performance() {
     CHECK(sec < 3.0, "too slow: %g s", sec);
 }
 
+
+static std::vector<float> clickTrack(double bpm, double seconds, double rate, double offsetBeats = 0.0) {
+    std::vector<float> x((size_t)(seconds * rate), 0.f);
+    unsigned seed = 7;
+    const double beat = 60.0 / bpm * rate;
+    for (double pos = offsetBeats * beat; pos < (double)x.size(); pos += beat) {
+        for (int i = 0; i < 1500 && (size_t)pos + i < x.size(); ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            const float noise = ((seed >> 9) & 0xFFFF) / 32768.f - 1.f;
+            x[(size_t)pos + i] += 0.8f * noise * std::exp(-i / 300.f);
+        }
+        // weaker off-beat
+        const double off = pos + beat * 0.5;
+        for (int i = 0; i < 800 && (size_t)off + i < x.size(); ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            const float noise = ((seed >> 9) & 0xFFFF) / 32768.f - 1.f;
+            x[(size_t)off + i] += 0.08f * noise * std::exp(-i / 200.f);
+        }
+    }
+    return x;
+}
+
+static void test_tempo_detect() {
+    std::printf("tempo detection\n");
+    Rig r;
+    double bpm = 0; int bars = 0;
+    CHECK(ge_load_demo(r.e) == 0, "demo");
+    CHECK(ge_detect_tempo(r.e, &bpm, &bars) == 0, "demo detect");
+    CHECK(std::fabs(bpm - 120.0) < 0.5 && bars == 2, "demo: %g bpm %d bars", bpm, bars);
+
+    // exact loops: 8 bars at 100 BPM = 19.2 s ; 4 bars at 140 BPM ; 2 bars at 90 BPM
+    struct C { double bpm; int bars; } loops[] = {{100, 8}, {140, 4}, {90, 2}, {128, 4}};
+    for (auto &c : loops) {
+        const double rate = 44100.0;
+        auto x = clickTrack(c.bpm, c.bars * 240.0 / c.bpm, rate);
+        CHECK(ge_load_sample(r.e, x.data(), x.data(), (int64_t)x.size(), rate) == 0, "load");
+        const int rc = ge_detect_tempo(r.e, &bpm, &bars);
+        CHECK(rc == 0 && std::fabs(bpm - c.bpm) < 0.6 && bars == c.bars,
+              "loop %g bpm/%d bars -> rc %d, %g bpm %d bars", c.bpm, c.bars, rc, bpm, bars);
+    }
+    // not a whole-bar length: free estimate within 2 %
+    double frees[] = {137.0, 105.0, 80.0};
+    for (double f : frees) {
+        const double rate = 48000.0;
+        auto x = clickTrack(f, 23.3, rate);
+        CHECK(ge_load_sample(r.e, x.data(), x.data(), (int64_t)x.size(), rate) == 0, "load");
+        const int rc = ge_detect_tempo(r.e, &bpm, &bars);
+        CHECK(rc == 0 && std::fabs(bpm - f) / f < 0.02, "free %g -> rc %d, %g", f, rc, bpm);
+    }
+    // silence and too-short input are refused
+    std::vector<float> z(44100 * 5, 0.f);
+    ge_load_sample(r.e, z.data(), z.data(), (int64_t)z.size(), 44100.0);
+    CHECK(ge_detect_tempo(r.e, &bpm, &bars) != 0, "silence refused");
+    std::vector<float> sh(1000, 0.1f);
+    ge_load_sample(r.e, sh.data(), sh.data(), (int64_t)sh.size(), 44100.0);
+    CHECK(ge_detect_tempo(r.e, &bpm, &bars) != 0, "short refused");
+}
+
+static void test_step_modes() {
+    std::printf("per-step effects\n");
+    // 1/16 slices over a bar: step 1 -> Reverse, others off. Event kind map: Reverse = 4.
+    Rig r;
+    ge_load_demo(r.e);
+    r.set(GP_DIVISION, 4); r.set(GP_PROBABILITY, 1.f); r.set(GP_MODE, GE_MODE_BEAT_CUT);
+    r.allSteps(false);
+    r.set(GP_STEP0 + 0, 1.f); r.set(GP_STEP0 + 4, 1.f);
+    r.set(GP_STEPMODE0 + 0, GE_MODE_REVERSE + 1);   // step 1: reverse
+    // step 5 follows Main (beat cut)
+    ge_sampler_enable(r.e, 1);
+    ge_sampler_play(r.e, 1);
+    std::vector<float> L(4096), R(4096);
+    int seen[16] = {0};
+    for (int blk = 0; blk < 700; ++blk) {
+        ge_process_sampler(r.e, L.data(), R.data(), 512);
+        int kinds[64]; float a[64], b[64];
+        ge_get_scope(r.e, a, b, kinds);
+        for (int k = 0; k < 16; ++k) if (kinds[k] > 0) seen[kinds[k]] = 1;
+    }
+    CHECK(seen[4] == 1, "step with reverse override produced a reverse event");
+    CHECK(seen[1] == 1, "step following main produced a beat-cut event");
+    CHECK(seen[2] == 0 && seen[3] == 0 && seen[5] == 0 && seen[6] == 0 && seen[7] == 0 && seen[8] == 0, "no other effects");
+    // param metadata
+    GParamInfo info;
+    CHECK(ge_param_info(GP_STEPMODE0, &info) == 0 && info.kind == GE_KIND_INDEXED && info.valueStringCount == 10 &&
+          info.maxValue == 9.f && info.defaultValue == 0.f, "stepMode info");
+}
+
 int main() {
     test_params();
     test_transparent();
@@ -590,6 +677,8 @@ int main() {
     test_freeze_grain();
     test_host_sync();
     test_sampler();
+    test_tempo_detect();
+    test_step_modes();
     test_swing_feedback();
     test_fuzz();
     test_performance();

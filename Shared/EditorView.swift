@@ -46,6 +46,7 @@ private struct EditorContent: View {
     @ObservedObject var controls: GLITCHERControls
     @Binding var tab: Int
     @Binding var showGuide: Bool
+    private let poll = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         VStack(spacing: 10) {
@@ -68,6 +69,7 @@ private struct EditorContent: View {
         }
         .padding(14)
         .background(LM.bg)
+        .onReceive(poll) { _ in controls.pollEngine() }
     }
 }
 
@@ -76,18 +78,55 @@ private struct EditorContent: View {
 private struct HeaderBar: View {
     @ObservedObject var controls: GLITCHERControls
     @Binding var showGuide: Bool
+    @State var showSave = false
+    @State var newName = ""
+
+    private var presetLabel: String {
+        controls.presetName + (controls.presetEdited ? " *" : "")
+    }
 
     var body: some View {
         HStack(spacing: 12) {
             Wordmark().frame(height: 24)
             Text("BY SMPSR AUDIO").lmCaption()
             Spacer()
+            Text("PRESET").lmCaption()
             Menu {
-                ForEach(0..<GLPresets.all.count, id: \.self) { i in
-                    Button(GLPresets.all[i].name) { controls.applyPreset(i) }
+                Section("Factory") {
+                    ForEach(0..<GLPresets.all.count, id: \.self) { i in
+                        Button(GLPresets.all[i].name) { controls.applyPreset(i) }
+                    }
+                }
+                if !controls.userPresetNames.isEmpty {
+                    Section("User") {
+                        ForEach(controls.userPresetNames, id: \.self) { name in
+                            Button(name) { controls.loadUserPreset(name) }
+                        }
+                    }
+                }
+                Section {
+                    if controls.presetIsUser {
+                        Button("Save \"\(controls.presetName)\"") { controls.saveUserPreset(controls.presetName) }
+                    }
+                    Button("Save as new preset...") {
+                        newName = ""
+                        showSave = true
+                    }
+                    if !controls.userPresetNames.isEmpty {
+                        Menu("Delete user preset") {
+                            ForEach(controls.userPresetNames, id: \.self) { name in
+                                Button(name, role: .destructive) { controls.deleteUserPreset(name) }
+                            }
+                        }
+                    }
                 }
             } label: {
-                Text("PRESETS").lmCaption(LM.text)
+                Text(presetLabel.uppercased())
+                    .font(.system(size: 11, weight: .bold))
+                    .tracking(1.2)
+                    .foregroundColor(LM.accent)
+                    .lineLimit(1)
+                    .frame(minWidth: 150, maxWidth: 210)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 30)
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(LM.track, lineWidth: 1))
@@ -95,6 +134,13 @@ private struct HeaderBar: View {
             GLAction(title: "Guide") { showGuide = true }
         }
         .frame(height: 30)
+        .alert("Save preset", isPresented: $showSave) {
+            TextField("Name", text: $newName)
+            Button("Save") { controls.saveUserPreset(newName) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Saves the current settings (not tempo or host sync).")
+        }
     }
 }
 
@@ -139,7 +185,9 @@ private func glBar(_ controls: GLITCHERControls, _ id: String, _ title: String,
                  defaultValue: Double(p?.def ?? 0),
                  logarithmic: log,
                  disabled: disabled,
-                 format: format)
+                 format: format,
+                 onBegin: { controls.beginGesture(id) },
+                 onEnd: { controls.endGesture(id) })
 }
 
 // MARK: - 01 Slicer
@@ -152,7 +200,7 @@ private struct SlicerView: View {
     var body: some View {
         VStack(spacing: 12) {
             WaveformView(controls: controls)
-                .frame(height: 140)
+                .frame(height: 114)
 
             HStack(alignment: .center, spacing: 20) {
                 if synced {
@@ -165,7 +213,7 @@ private struct SlicerView: View {
                 if !controls.isStandalone {
                     GLPill(title: "Host sync", isOn: Binding<Bool>(
                         get: { controls.value("sync") > 0.5 },
-                        set: { controls.set("sync", $0 ? 1 : 0) }))
+                        set: { controls.tap("sync", $0 ? 1 : 0) }))
                 }
                 glBar(controls, "swing", "Swing")
                     .frame(maxWidth: .infinity)
@@ -186,6 +234,8 @@ private struct SlicerView: View {
                     GLAction(title: "Randomise") { controls.randomizePattern() }
                     GLAction(title: "All on") { controls.setAllSteps(true) }
                     GLAction(title: "Clear") { controls.setAllSteps(false) }
+                    GLAction(title: "Random FX") { controls.randomizeStepModes() }
+                    GLAction(title: "FX: main") { controls.resetStepModes() }
                 }
                 StepRow(controls: controls)
             }
@@ -214,7 +264,7 @@ private struct DivisionButton: View {
 
     var body: some View {
         let selected = Int(controls.value("division").rounded()) == index
-        Button(action: { controls.set("division", Double(index)) }) {
+        Button(action: { controls.tap("division", Double(index)) }) {
             Text(GLParams.divisionNames[index])
                 .font(.system(size: 13, weight: .bold, design: .monospaced))
                 .foregroundColor(selected ? LM.bg : LM.text)
@@ -235,37 +285,59 @@ private struct StepRow: View {
             let active = snap.step
             HStack(spacing: 5) {
                 ForEach(0..<16, id: \.self) { i in
-                    StepCell(index: i,
-                             on: controls.stepOn(i),
-                             current: i == active && controls.isRunning(snap),
-                             toggle: { controls.toggleStep(i) })
+                    StepCell(controls: controls,
+                             index: i,
+                             current: i == active && controls.isRunning(snap))
                 }
             }
         }
     }
 }
 
+/// One pattern step: the pad switches the step on or off and takes the colour of its effect;
+/// the tag underneath opens a menu to choose a different effect for this step.
 private struct StepCell: View {
+    @ObservedObject var controls: GLITCHERControls
     let index: Int
-    let on: Bool
     let current: Bool
-    let toggle: () -> Void
 
     var body: some View {
-        Button(action: toggle) {
-            VStack(spacing: 2) {
+        let on = controls.stepOn(index)
+        let sel = controls.stepModeSelection(index)
+        let color = LM.modeColor(controls.effectiveMode(index))
+        VStack(spacing: 3) {
+            Button(action: { controls.toggleStep(index) }) {
                 RoundedRectangle(cornerRadius: 6)
-                    .fill(on ? LM.text : LM.raised)
+                    .fill(on ? color : LM.raised)
                     .frame(height: 34)
                     .overlay(RoundedRectangle(cornerRadius: 6)
-                        .stroke(current ? LM.accent : Color.clear, lineWidth: 3))
-                Text("\(index + 1)")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundColor(index % 4 == 0 ? LM.accent : LM.muted)
+                        .stroke(on ? Color.clear : color.opacity(0.45), lineWidth: 1.5))
+                    .overlay(RoundedRectangle(cornerRadius: 6)
+                        .stroke(current ? LM.text : Color.clear, lineWidth: 3))
             }
-            .frame(maxWidth: .infinity)
+            .buttonStyle(.plain)
+
+            Menu {
+                Button("Main (follow Mode)") { controls.setStepMode(index, 0) }
+                ForEach(0..<GLParams.modeNames.count, id: \.self) { m in
+                    Button(GLParams.modeNames[m]) { controls.setStepMode(index, m + 1) }
+                }
+            } label: {
+                Text(sel == 0 ? "MAIN" : LM.modeTag(sel - 1))
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(0.4)
+                    .foregroundColor(sel == 0 ? LM.muted : color)
+                    .frame(maxWidth: .infinity, minHeight: 20)
+                    .background(LM.surface, in: RoundedRectangle(cornerRadius: 4))
+                    .overlay(RoundedRectangle(cornerRadius: 4)
+                        .stroke(sel == 0 ? LM.line : color.opacity(0.7), lineWidth: 1))
+            }
+
+            Text("\(index + 1)")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundColor(index % 4 == 0 ? LM.accent : LM.muted)
         }
-        .buttonStyle(.plain)
+        .frame(maxWidth: .infinity)
     }
 }
 
@@ -288,6 +360,10 @@ private struct GlitchView: View {
                 }
                 Text(modeBlurb(Int(controls.value("mode").rounded())))
                     .font(.system(size: 13))
+                    .foregroundColor(LM.modeColor(Int(controls.value("mode").rounded())))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Steps set to MAIN on page 1 use this effect. Each step can be given its own effect there.")
+                    .font(.system(size: 11))
                     .foregroundColor(LM.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
@@ -302,7 +378,7 @@ private struct GlitchView: View {
                 HStack(spacing: 10) {
                     GLPill(title: "Freeze", isOn: Binding<Bool>(
                         get: { controls.value("freeze") > 0.5 },
-                        set: { controls.set("freeze", $0 ? 1 : 0) }))
+                        set: { controls.tap("freeze", $0 ? 1 : 0) }))
                     GLAction(title: "Surprise me", filled: true) { controls.surprise() }
                 }
                 Spacer(minLength: 0)
@@ -322,19 +398,20 @@ private struct ModeButton: View {
 
     var body: some View {
         let selected = Int(controls.value("mode").rounded()) == index
-        Button(action: { controls.set("mode", Double(index)) }) {
+        let color = LM.modeColor(index)
+        Button(action: { controls.tap("mode", Double(index)) }) {
             VStack(spacing: 4) {
                 Text(String(format: "%02d", index + 1))
                     .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .foregroundColor(selected ? LM.bg : LM.muted)
+                    .foregroundColor(selected ? LM.bg : color.opacity(0.7))
                 Text(GLParams.modeNames[index].uppercased())
                     .font(.system(size: 12, weight: .bold))
                     .tracking(1)
-                    .foregroundColor(selected ? LM.bg : LM.text)
+                    .foregroundColor(selected ? LM.bg : color)
             }
             .frame(maxWidth: .infinity, minHeight: 64)
-            .background(selected ? LM.accent : LM.surface, in: RoundedRectangle(cornerRadius: 10))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? Color.clear : LM.line, lineWidth: 1))
+            .background(selected ? color : LM.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? Color.clear : color.opacity(0.35), lineWidth: 1))
         }
         .buttonStyle(.plain)
     }
@@ -415,7 +492,7 @@ private struct FooterBar: View {
                     .foregroundColor(LM.text)
                 Text(controls.isStandalone ? "INTERNAL CLOCK" : (snap.synced ? "HOST SYNC" : "FREE RUN"))
                     .lmCaption(snap.synced ? LM.accent : LM.muted)
-                Text(eventName(snap.kind).uppercased()).lmCaption(snap.kind == 0 ? LM.muted : LM.accent)
+                Text(eventName(snap.kind).uppercased()).lmCaption(snap.kind == 0 ? LM.muted : LM.modeColor(snap.kind - 1))
                 Spacer()
                 if !controls.statusMessage.isEmpty {
                     Text(controls.statusMessage).lmCaption(LM.accent)
@@ -458,6 +535,7 @@ private struct TransportStrip: View {
                     .frame(minHeight: 30)
                     .overlay(RoundedRectangle(cornerRadius: 8).stroke(LM.track, lineWidth: 1))
             }
+            GLAction(title: "Auto tempo") { controls.sampler?.autoTempo() }
             GLAction(title: "Fit tempo") { controls.sampler?.fitTempo(bars: controls.sampleBars) }
             GLAction(title: "Demo") { controls.sampler?.loadDemo() }
             GLAction(title: "Load audio", filled: true) { controls.sampler?.requestImport() }

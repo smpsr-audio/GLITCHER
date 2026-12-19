@@ -17,7 +17,7 @@ filter, pitch-shift and granulate the result.
 | `Shared/` | SwiftUI interface (Slicer / Glitch / Sound views, wordmark, widgets, guide). Used by both. |
 | `App/` | Stand-alone iPad app: sample import (WAV/AIFF/other formats AVFoundation reads), playback, asset catalog with app icon. |
 | `AudioUnit/` | The AUv3 effect and its view controller (one file). |
-| `Tests/` | 843 automated checks of the audio engine. |
+| `Tests/` | 1,600+ automated checks of the audio engine. |
 | `project.yml` | XcodeGen description; the Xcode project is generated in CI. |
 | `codemagic.yaml`, `.github/workflows/` | Two builds each: compile check and unsigned IPA. |
 
@@ -44,7 +44,7 @@ internal names `GLITCHER` and `GLITCHERAudioUnit`.
 ## What is tested, and what is not
 
 Honest status:
-- **Tested**: the C++ engine, by 843 automated checks (slicing, every mode, pattern gating, bit-crush, sample-rate
+- **Tested**: the C++ engine, by 1,600+ automated checks (slicing, every mode, pattern gating, bit-crush, sample-rate
   hold, filters, pitch, granular, host sync, sampler, stability with random settings, odd sample rates).
   It also ran cleanly under AddressSanitizer and UBSan and compiles without warnings on g++ and clang++.
 - **Not compiled yet**: the Swift code was written without a Swift compiler available. The first CI run is
@@ -54,6 +54,7 @@ Honest status:
 
 ## Scope and limits
 
+- Tempo detection works on loops and clearly rhythmic audio (it analyses the first 90 s and assumes the file starts on a bar). It has been tested on synthetic click tracks and the demo loop, not on a library of real music.
 - Stand-alone app plays a loaded file or the built-in demo loop through the engine. It does not process live
   input; use the plug-in for that.
 - Time signature is assumed to be 4/4.

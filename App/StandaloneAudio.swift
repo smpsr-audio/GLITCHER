@@ -43,6 +43,7 @@ final class StandaloneAudio: ObservableObject, GLSamplerHost {
 
         buildGraph(rate: rate)
         loadDemo()
+        controls.applyPreset(GLITCHERControls.defaultPresetIndex)
 
         NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: avEngine, queue: .main) { [weak self] _ in
@@ -134,6 +135,29 @@ final class StandaloneAudio: ObservableObject, GLSamplerHost {
         controls.sampleBars = bars
         controls.set("bpm", bpm)
         controls.statusMessage = String(format: "TEMPO %.1f BPM", bpm)
+        realign()
+    }
+
+    /// Detects the tempo of the loaded audio and sets tempo and bar count.
+    func autoTempo() {
+        var bpm = 0.0
+        var bars: Int32 = 0
+        if ge_detect_tempo(engine, &bpm, &bars) == 0 {
+            controls.sampleBars = Int(bars)
+            controls.set("bpm", bpm)
+            controls.statusMessage = String(format: "AUTO TEMPO %.1f BPM, %d BARS", bpm, Int(bars))
+            realign()
+        } else {
+            controls.statusMessage = "NO CLEAR TEMPO FOUND"
+        }
+    }
+
+    /// Restarts playback from bar 1 so the slices line up with the new tempo.
+    private func realign() {
+        if ge_sampler_is_playing(engine) != 0 {
+            ge_sampler_play(engine, 0)
+            ge_sampler_play(engine, 1)
+        }
     }
 
     // MARK: sample loading
@@ -217,8 +241,14 @@ final class StandaloneAudio: ObservableObject, GLSamplerHost {
             return
         }
         let seconds = Double(n) / rate
-        controls.sampleBars = suggestBars(seconds: seconds)
         refreshSample(name: name)
-        fitTempo(bars: controls.sampleBars)
+        var bpm = 0.0
+        var bars: Int32 = 0
+        if ge_detect_tempo(engine, &bpm, &bars) == 0 {
+            autoTempo()
+        } else {
+            controls.sampleBars = suggestBars(seconds: seconds)
+            fitTempo(bars: controls.sampleBars)
+        }
     }
 }

@@ -13,6 +13,25 @@ enum LM {
     static let accent  = Color(hex: 0xF5D90A)
 }
 
+extension LM {
+    /// One colour per glitch effect, in engine mode order:
+    /// Beat Cut, Repeat, Stutter, Reverse, Roll, Shuffle, Tape Stop, Freeze, Random.
+    static let modeColors: [Color] = [
+        Color(hex: 0xFF5C5C), Color(hex: 0xFF9F43), Color(hex: 0xF5D90A),
+        Color(hex: 0xB6F23C), Color(hex: 0x34D399), Color(hex: 0x4DA3FF),
+        Color(hex: 0xA78BFA), Color(hex: 0x67E8F9), Color(hex: 0xF472B6)
+    ]
+    /// Short labels for the step effect tags.
+    static let modeTags: [String] = ["CUT", "REP", "STU", "REV", "ROL", "SHF", "TAP", "FRZ", "RND"]
+
+    static func modeColor(_ mode: Int) -> Color {
+        (mode >= 0 && mode < modeColors.count) ? modeColors[mode] : LM.muted
+    }
+    static func modeTag(_ mode: Int) -> String {
+        (mode >= 0 && mode < modeTags.count) ? modeTags[mode] : ""
+    }
+}
+
 extension Color {
     init(hex: UInt32) {
         self.init(.sRGB,

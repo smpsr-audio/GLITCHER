@@ -34,6 +34,10 @@ struct GLBar: View {
     var logarithmic = false
     var disabled = false
     var format: (Double) -> String = GLFormat.percent
+    /// Touch start / end, so a host can record touch and latch automation.
+    var onBegin: (() -> Void)? = nil
+    var onEnd: (() -> Void)? = nil
+    @State var dragging = false
 
     private func normalised(_ v: Double) -> Double {
         let lo = range.lowerBound
@@ -85,12 +89,26 @@ struct GLBar: View {
                     DragGesture(minimumDistance: 0)
                         .onChanged { g in
                             if disabled { return }
+                            if !dragging {
+                                dragging = true
+                                onBegin?()
+                            }
                             value = denormalised(Double(g.location.x / w))
+                        }
+                        .onEnded { _ in
+                            if dragging {
+                                dragging = false
+                                onEnd?()
+                            }
                         }
                 )
                 .simultaneousGesture(
                     TapGesture(count: 2).onEnded {
-                        if !disabled { value = defaultValue }
+                        if !disabled {
+                            onBegin?()
+                            value = defaultValue
+                            onEnd?()
+                        }
                     }
                 )
             }
